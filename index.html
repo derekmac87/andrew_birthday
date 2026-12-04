@@ -598,7 +598,7 @@ function newBoard(){
   const n=pool.length+(config.grandPrize?1:0);
   return {pool, cases:Array.from({length:n},()=>({opened:false,content:null,grand:false})), sig:caseSignature()};
 }
-function freshGame(){ const b=newBoard(); return {spins:0,picks:0,qAnswered:0,cases:b.cases,pool:b.pool,sig:b.sig,usedTrivia:[],log:[],ev:null}; }
+function freshGame(){ const b=newBoard(); return {spins:0,picks:0,qAnswered:0,cases:b.cases,pool:b.pool,sig:b.sig,usedTrivia:[],log:[],ev:null,liveTrivia:null,reveal:null}; }
 function normGame(g){
   if(!g || !Array.isArray(g.cases) || !Array.isArray(g.pool)) return freshGame();
   const out=Object.assign(freshGame(), g);
@@ -757,51 +757,63 @@ function renderChallengeState(){
   $('chDoneGift').classList.toggle('hidden',!game.starterSpin);
   $('chPick').querySelector('.headline').textContent = !canEdit() ? 'Watching the local game' : done ? 'Trivia complete!' : (game.qAnswered ? 'Ready for the next question?' : 'Ready for a trivia question?');
 }
-function startTrivia(i){
-  if(!canEdit()) return;
-  if(i<0) return;
-  if(triviaDone()){ chMode('chPick'); renderChallengeState(); return; }
-  curQ=i; judged=false; const t=config.trivia[i];
-  chMode('chTrivia');
-  $('tMeta').textContent='TRIVIA · Question '+Math.min(game.qAnswered+1,qPerGame())+' of '+qPerGame();
-  $('tQuestion').textContent=t.q;
+function renderTrivia(view){
+  chMode(view?'chTrivia':'chPick');
+  if(!view) return;
+  $('tMeta').textContent='TRIVIA · Question '+view.number+' of '+view.total;
+  $('tQuestion').textContent=view.question;
   const box=$('tOptions'); box.innerHTML='';
-  t.options.forEach((o,j)=>{ if(!String(o).trim()) return;
-    const b=el('button',{className:'opt'}, el('span',{className:'let',textContent:'ABCDEF'[j]}), el('span',{textContent:o}));
-    b.dataset.idx=j; b.addEventListener('click',()=>{ if(judged) return; revealTrivia(j); }); box.append(b); });
-  $('tVerdict').textContent=''; $('tVerdict').className='verdict';
-  $('tHostRow').classList.remove('hidden'); $('tAfter').classList.add('hidden');
-  sfx.click();
+  const graded=typeof view.won==='boolean';
+  view.options.forEach((o,j)=>{ if(!String(o).trim()) return;
+    const state=view.answer===undefined ? '' : j===view.answer ? ' correct' : j===view.chosen ? ' wrong' : ' dim';
+    const b=el('button',{className:'opt'+state,disabled:!canEdit()||graded}, el('span',{className:'let',textContent:'ABCDEF'[j]}), el('span',{textContent:o}));
+    b.addEventListener('click',()=>revealTrivia(j)); box.append(b); });
+  $('tVerdict').textContent=graded?(view.won?'🎉 WINNER! +1 SPIN':'❌ NOT THIS TIME!'):'';
+  $('tVerdict').className='verdict'+(graded?(view.won?' win':' lose'):'');
+  $('tHostRow').classList.toggle('hidden',!canEdit()||graded);
+  $('tAfter').classList.toggle('hidden',!canEdit()||!graded);
+  $('tGoSpin').classList.toggle('hidden',game.spins<1);
+  $('tNext').textContent=triviaDone()?'Continue ➜':'Next question ➜';
+}
+function startTrivia(i){
+  if(!canEdit() || !config.trivia[i]) return;
+  if(triviaDone()){ endTrivia(); save(); renderChallengeState(); return; }
+  curQ=i; judged=false; const t=config.trivia[i];
+  // Only the prompt and options are shown until the host reveals the answer.
+  game.liveTrivia={index:i,question:t.q,options:t.options.slice(),number:game.qAnswered+1,total:qPerGame()};
+  renderTrivia(game.liveTrivia); save(); sfx.click();
+}
+function endTrivia(){
+  game.liveTrivia=null; curQ=-1; judged=false; chMode('chPick');
 }
 function revealTrivia(chosen){
-  if(!canEdit()) return;
-  const t=config.trivia[curQ];
-  document.querySelectorAll('#tOptions .opt').forEach(b=>{ const j=+b.dataset.idx;
-    b.classList.remove('correct','wrong','dim');
-    if(j===t.answer) b.classList.add('correct'); else if(j===chosen) b.classList.add('wrong'); else b.classList.add('dim'); });
-  if(chosen!==undefined) judgeRound(chosen===t.answer, 'Trivia #'+(curQ+1));
+  if(!canEdit() || judged || !game.liveTrivia || !config.trivia[curQ]) return;
+  if(chosen!==undefined) judgeRound(chosen===config.trivia[curQ].answer, chosen);
+  else {
+    game.liveTrivia.answer=config.trivia[curQ].answer;
+    renderTrivia(game.liveTrivia); save(); sfx.reveal();
+  }
 }
-function judgeRound(won, what){
-  if(!canEdit()) return;
-  if(judged) return; judged=true;
-  if(curQ>=0 && !game.usedTrivia.includes(curQ)) game.usedTrivia.push(curQ);
-  const v=$('tVerdict');
+function judgeRound(won, chosen){
+  if(!canEdit() || judged || !game.liveTrivia || !config.trivia[curQ]) return;
+  judged=true;
+  if(!game.usedTrivia.includes(curQ)) game.usedTrivia.push(curQ);
+  const what='Trivia #'+(curQ+1);
+  Object.assign(game.liveTrivia,{answer:config.trivia[curQ].answer,chosen,won});
   game.qAnswered++;
-  if(won){ game.spins++; v.textContent='🎉 WINNER! +1 SPIN'; v.className='verdict win'; confetti(); sfx.win(); addLog(what+': WON (+1 spin)'); }
-  else { v.textContent='❌ NOT THIS TIME!'; v.className='verdict lose'; sfx.lose(); addLog(what+': lost'); }
+  if(won){ game.spins++; confetti(); sfx.win(); addLog(what+': WON (+1 spin)'); }
+  else { sfx.lose(); addLog(what+': lost'); }
   if(triviaDone() && game.spins===0 && game.picks===0 && unopenedCount()>0){ game.spins=1; game.starterSpin=true; addLog('Starter spin (+1)'); }
   newEv(won?'win':'lose',{what});
-  save(); renderScore();
-  $('tHostRow').classList.add('hidden'); $('tAfter').classList.remove('hidden'); $('tGoSpin').classList.toggle('hidden',game.spins<1);
-  $('tNext').textContent = triviaDone() ? 'Continue ➜' : 'Next question ➜';
+  save(); renderScore(); renderTrivia(game.liveTrivia);
 }
 $('btnTrivia').addEventListener('click',()=>startTrivia(randomQuestion()));
-$('tReveal').addEventListener('click',()=>{ revealTrivia(); sfx.reveal(); });
-$('tMarkRight').addEventListener('click',()=>{ revealTrivia(); judgeRound(true,'Trivia #'+(curQ+1)); });
-$('tMarkWrong').addEventListener('click',()=>{ revealTrivia(); judgeRound(false,'Trivia #'+(curQ+1)); });
+$('tReveal').addEventListener('click',()=>revealTrivia());
+$('tMarkRight').addEventListener('click',()=>judgeRound(true));
+$('tMarkWrong').addEventListener('click',()=>judgeRound(false));
 $('tSkip').addEventListener('click',()=>startTrivia(randomQuestion()));
-$('tNext').addEventListener('click',()=>{ if(triviaDone()){ sfx.click(); chMode('chPick'); renderChallengeState(); } else startTrivia(randomQuestion()); });
-$('tGoSpin').addEventListener('click',()=>{ sfx.click(); chMode('chPick'); show('wheel'); });
+$('tNext').addEventListener('click',()=>{ if(triviaDone()){ sfx.click(); endTrivia(); save(); renderChallengeState(); } else startTrivia(randomQuestion()); });
+$('tGoSpin').addEventListener('click',()=>{ sfx.click(); endTrivia(); save(); show('wheel'); });
 $('doneWheel').addEventListener('click',()=>{ sfx.click(); show('wheel'); });
 $('doneCases').addEventListener('click',()=>{ sfx.click(); show('cases'); });
 
@@ -890,7 +902,7 @@ function spin(){
   if(!canEdit()) return;
   if(spinning || game.spins<1 || !config.wheel.length) return;
   const target=chooseSegment(), s=config.wheel[target];
-  applySegment(s); addLog('Wheel: '+s.label);
+  endTrivia(); applySegment(s); addLog('Wheel: '+s.label);
   newEv('spin',{target});
   save();
   sfx.click(); animateSpin(target);
@@ -911,18 +923,19 @@ function renderCasesInfo(){
   const left=game.cases.filter(c=>!c.opened).length, ph=Math.min(prizesHidden(),left);
   $('casesInfo').textContent='You can open '+game.picks+' case'+(game.picks===1?'':'s')+' · '+left+' briefcase'+(left===1?'':'s')+' left · '+ph+' prize'+(ph===1?'':'s')+' still hidden';
 }
-let revealing=false;
+let revealing=false, activeReveal=null, revealReady=false;
 function renderCases(){
   const g=$('caseGrid'); g.innerHTML='';
   game.cases.forEach((c,i)=>{
-    const p=parsePrize(c.content);
-    const d=el(c.opened?'div':'button',{className:'case'+(c.opened?(' opened '+(c.grand?'prize grand':(p?'prize':(c.spinCase?'spincase':'empty')))):'')}, el('span',{className:'num',textContent:i+1}));
-    if(c.opened){
+    const opening=game.reveal?.idx===i && !(activeReveal===game.reveal.id && revealReady);
+    const opened=c.opened&&!opening, p=opened?parsePrize(c.content):null;
+    const d=el(opened?'div':'button',{className:'case'+(opened?(' opened '+(c.grand?'prize grand':(p?'prize':(c.spinCase?'spincase':'empty')))):'')}, el('span',{className:'num',textContent:i+1}));
+    if(opened){
       if(p && p.img) d.append(el('img',{className:'thumb',src:p.img,alt:''}));
       const sc=c.spinCase ? '🎡 +'+c.spinCase+' Spin'+(c.spinCase===1?'':'s') : '';
       d.append(el('div',{className:'content',textContent: c.grand ? '🏆 '+p.text : (p ? '🎁 '+p.text+(sc?' + '+sc:'') : (sc||'Nothing'))}));
     } else {
-      d.type='button'; d.disabled=!canEdit();
+      d.type='button'; d.disabled=!canEdit()||opening;
       d.setAttribute('aria-label','Open briefcase '+(i+1));
       d.addEventListener('click',()=>openCase(i));
     }
@@ -954,7 +967,7 @@ function drawIndex(){
 }
 function openCase(i){
   if(!canEdit()) return;
-  const c=game.cases[i]; if(!c || c.opened || revealing) return;
+  const c=game.cases[i]; if(!c || c.opened || game.reveal) return;
   if(game.picks<1){ toast('No cases to open — spin the wheel to earn more!'); sfx.lose(); return; }
   const left=game.cases.filter(x=>!x.opened).length;
   const grandGiven=game.cases.some(x=>x.grand);
@@ -972,14 +985,14 @@ function openCase(i){
   if(c.spinCase) game.spins+=c.spinCase;
   const p=parsePrize(c.content);
   addLog('Opened case #'+(i+1)+': '+(c.grand?'GRAND PRIZE — ':'')+(p?p.text:(c.spinCase?'':'Nothing'))+(c.spinCase?(p?' + ':'')+spinCaseText(c.spinCase):''));
-  newEv('open',{idx:i});
-  save(); renderScore();
-  playReveal(i);
+  endTrivia();
+  game.reveal=newEv('open',{idx:i});
+  save(); syncCaseReveal(); renderScore();
 }
 function spinCaseText(n){ return '+'+n+' SPIN'+(n===1?'':'S')+' 🎡'; }
-function playReveal(i){
+function playReveal({idx:i,id,at}){
   const c=game.cases[i]; if(!c) return;
-  revealing=true; holdScore=true;
+  activeReveal=id; revealReady=false; revealing=true; holdScore=true;
   const grand=!!c.grand, p=parsePrize(c.content);
   const ov=$('caseOverlay'), bc=$('ovCase'), tx=$('ovText'), im=$('ovImg');
   ov.classList.toggle('grand',grand); $('ovGrand').classList.remove('show');
@@ -989,20 +1002,25 @@ function playReveal(i){
   im.classList.add('hidden'); im.removeAttribute('src'); $('ovClose').classList.add('hidden');
   ov.classList.add('show');
   const wait=grand?4600:2300;
-  sfx.drumroll(wait/1000-0.1);
-  if(grand) setTimeout(()=>bc.classList.add('shakehard'), 2400);
-  setTimeout(()=>{ bc.classList.remove('shake','shakehard'); bc.classList.add('pop'); sfx.thud(); }, wait);
-  setTimeout(()=>{
-    bc.style.display='none'; holdScore=false; renderScore();
+  const elapsed=Math.max(0,Date.now()-at);
+  function stage(ms,fn){
+    if(ms<=elapsed) fn();
+    else setTimeout(()=>{ if(activeReveal===id) fn(); },ms-elapsed);
+  }
+  if(elapsed<wait-100) sfx.drumroll((wait-elapsed)/1000-0.1);
+  if(grand && elapsed<wait) stage(2400,()=>bc.classList.add('shakehard'));
+  if(elapsed<wait) stage(wait,()=>{ bc.classList.remove('shake','shakehard'); bc.classList.add('pop'); sfx.thud(); });
+  stage(wait+500,()=>{
+    bc.style.display='none'; revealing=false; revealReady=true; holdScore=false; renderScore();
     if(p && p.img){ im.src=p.img; im.classList.remove('hidden'); }
     if(grand){
       $('ovGrand').classList.add('show');
       $('ovLabel').textContent='Briefcase #'+(i+1)+' contains…';
       tx.textContent=p.text; tx.className='revealtext show grandtext';
       sfx.horn(); confetti(360,{colors:LEAFS_COLORS,leaves:true});
-      setTimeout(()=>confetti(300,{colors:LEAFS_COLORS,leaves:true}),1300);
-      setTimeout(()=>confetti(300,{colors:LEAFS_COLORS,leaves:true}),2700);
-      setTimeout(()=>confetti(260,{colors:LEAFS_COLORS,leaves:true}),4300);
+      for(const [delay,count] of [[1300,300],[2700,300],[4300,260]]){
+        setTimeout(()=>{ if(activeReveal===id) confetti(count,{colors:LEAFS_COLORS,leaves:true}); },delay);
+      }
     } else if(p){
       tx.textContent='🎁 '+p.text+'!'+(c.spinCase?' + '+spinCaseText(c.spinCase):''); tx.className='revealtext show'; $('ovLabel').textContent='Briefcase #'+(i+1)+' contains…'; confetti(320); sfx.win();
     } else if(c.spinCase){
@@ -1010,58 +1028,83 @@ function playReveal(i){
     } else {
       tx.textContent='Nothing… 😅'; tx.className='revealtext show nothing'; $('ovLabel').textContent='Briefcase #'+(i+1)+' is…'; sfx.lose();
     }
-    $('ovClose').classList.remove('hidden'); revealing=false; renderCases();
-  }, wait+500);
+    $('ovClose').classList.toggle('hidden',!canEdit()); renderCases();
+  });
 }
-$('ovClose').addEventListener('click',()=>{ $('caseOverlay').classList.remove('show','grand'); sfx.click(); renderCases(); });
+function syncCaseReveal(){
+  const reveal=game.reveal;
+  if(reveal?.id && game.cases[reveal.idx]?.opened){
+    if(activeReveal!==reveal.id){ show('cases'); playReveal(reveal); }
+    return;
+  }
+  if(activeReveal===null) return;
+  activeReveal=null; revealReady=false;
+  if(revealing) holdScore=false;
+  revealing=false;
+  $('caseOverlay').classList.remove('show','grand');
+  $('ovText').textContent='';
+  $('ovImg').classList.add('hidden'); $('ovImg').removeAttribute('src');
+}
+$('ovClose').addEventListener('click',()=>{
+  if(!canEdit() || !revealReady) return;
+  game.reveal=null; syncCaseReveal(); save(); sfx.click(); renderCases();
+});
 
-/* ---------- Remote events (from other devices) ---------- */
+/* ---------- One-shot local display events ---------- */
 function playRemoteEvent(ev){
   if(!ev || seenEv.has(ev.id)) return; seenEv.add(ev.id);
   if(Math.abs(Date.now()-(ev.at||0))>90000) return; // stale
   if(ev.type==='spin' && config.wheel[ev.target]){ if(currentScreen()!=='wheel') show('wheel'); if(!spinning) animateSpin(ev.target); }
-  else if(ev.type==='open' && game.cases[ev.idx]){ if(currentScreen()!=='cases') show('cases'); if(!revealing) playReveal(ev.idx); }
   else if(ev.type==='win'){ confetti(); sfx.win(); toast('🎉 '+(config.name||'Birthday star')+' WON: '+ev.what+' (+1 spin)'); }
   else if(ev.type==='lose'){ sfx.lose(); toast('❌ Lost: '+ev.what); }
 }
 
 /* ---------- Setup ---------- */
-function renderSetup(){
+let setupRendered=false, questionRowId=0;
+function renderSetup(refresh=false){
   renderTriviaGrant();
-  $('cfgName').value=config.name;
-  $('cfgQPer').value=config.questionsPerGame;
-  $('cfgGrand').value=config.grandPrize;
-  $('cfgPrizes').value=config.prizes.join('\n');
-  $('cfgEmpty').value=config.emptyCases;
-  renderTriviaEditor(); renderWheelEditor(); updateCaseTotal();
+  if(!setupRendered || refresh){
+    setupRendered=true;
+    $('cfgName').value=config.name;
+    $('cfgQPer').value=config.questionsPerGame;
+    $('cfgGrand').value=config.grandPrize;
+    $('cfgPrizes').value=config.prizes.join('\n');
+    $('cfgEmpty').value=config.emptyCases;
+    $('cfgTrivia').innerHTML=''; config.trivia.forEach(appendQuestionRow);
+    $('cfgWheel').innerHTML=''; config.wheel.forEach(appendWheelRow);
+    updateCaseTotal();
+  }
   $('log').innerHTML=''; game.log.forEach(l=>$('log').append(el('div',{textContent:l})));
 }
-function renderTriviaEditor(){
-  const box=$('cfgTrivia'); box.innerHTML='';
-  config.trivia.forEach((t,i)=>{
-    const q=el('input',{className:'q',value:t.q,placeholder:'Question'}); q.dataset.f='q';
-    const ops=el('div',{className:'ops'});
-    for(let j=0;j<4;j++){
-      const r=el('input',{type:'radio',name:'ans'+i,checked:t.answer===j,title:'Correct answer'}); r.dataset.f='ans'; r.dataset.j=j;
-      const o=el('input',{type:'text',value:t.options[j]||'',placeholder:'Option '+'ABCD'[j]}); o.dataset.f='opt'; o.dataset.j=j;
-      ops.append(el('label',{className:'op'},r,el('span',{textContent:'ABCD'[j]}),o));
-    }
-    const del=el('button',{className:'med red',textContent:'🗑 Delete'});
-    del.addEventListener('click',()=>{ readSetup(); config.trivia.splice(i,1); renderTriviaEditor(); });
-    const head=el('div',{className:'row'}, el('b',{textContent:'Q'+(i+1)}), del); head.style.justifyContent='space-between';
-    box.append(el('div',{className:'tq'}, head, q, ops));
-  });
+function numberQuestionRows(){
+  [...$('cfgTrivia').children].forEach((row,i)=>row.querySelector('b').textContent='Q'+(i+1));
 }
-function renderWheelEditor(){
-  const box=$('cfgWheel'); box.innerHTML='';
-  config.wheel.forEach((s,i)=>{
-    const lab=el('input',{value:s.label}); lab.dataset.f='label';
-    const typ=el('select'); [['picks','Cases'],['spins','Spins'],['bust','Bust']].forEach(([v,t])=>typ.append(el('option',{value:v,textContent:t,selected:s.type===v}))); typ.dataset.f='type';
-    const val=el('input',{type:'number',value:s.value}); val.dataset.f='value';
-    const col=el('input',{type:'color',value:/^#[0-9a-f]{6}$/i.test(s.color)?s.color:'#888888'}); col.dataset.f='color';
-    const del=el('button',{className:'med red',textContent:'🗑'}); del.addEventListener('click',()=>{ readSetup(); config.wheel.splice(i,1); renderWheelEditor(); });
-    box.append(el('div',{className:'seg'},lab,typ,val,col,del));
-  });
+function appendQuestionRow(t){
+  const name='ans'+questionRowId++, box=$('cfgTrivia');
+  const q=el('input',{className:'q',value:t.q,placeholder:'Question'}); q.dataset.f='q';
+  const ops=el('div',{className:'ops'});
+  for(let j=0;j<4;j++){
+    const r=el('input',{type:'radio',name,checked:t.answer===j,title:'Correct answer'}); r.dataset.f='ans'; r.dataset.j=j;
+    const o=el('input',{type:'text',value:t.options[j]||'',placeholder:'Option '+'ABCD'[j]}); o.dataset.f='opt'; o.dataset.j=j;
+    ops.append(el('label',{className:'op'},r,el('span',{textContent:'ABCD'[j]}),o));
+  }
+  const del=el('button',{className:'med red',textContent:'🗑 Delete'});
+  const head=el('div',{className:'row'}, el('b',{textContent:'Q'+(box.children.length+1)}), del); head.style.justifyContent='space-between';
+  const row=el('div',{className:'tq'}, head, q, ops);
+  del.addEventListener('click',()=>{ row.remove(); numberQuestionRows(); });
+  box.append(row);
+  return q;
+}
+function appendWheelRow(s){
+  const lab=el('input',{value:s.label}); lab.dataset.f='label';
+  const typ=el('select'); [['picks','Cases'],['spins','Spins'],['bust','Bust']].forEach(([v,t])=>typ.append(el('option',{value:v,textContent:t})));
+  typ.value=s.type; typ.dataset.f='type';
+  const val=el('input',{type:'number',value:s.value}); val.dataset.f='value';
+  const col=el('input',{type:'color',value:/^#[0-9a-f]{6}$/i.test(s.color)?s.color:'#888888'}); col.dataset.f='color';
+  const del=el('button',{className:'med red',textContent:'🗑'});
+  const row=el('div',{className:'seg'},lab,typ,val,col,del);
+  del.addEventListener('click',()=>row.remove());
+  $('cfgWheel').append(row);
 }
 function updateCaseTotal(){
   const n=$('cfgPrizes').value.split('\n').filter(s=>s.trim()).length, e=Math.max(0,parseInt($('cfgEmpty').value)||0), g=$('cfgGrand').value.trim()?1:0;
@@ -1086,21 +1129,26 @@ function setupDraft(){
     value:+r.querySelector('[data-f=value]').value||0, color:r.querySelector('[data-f=color]').value })));
   return draft;
 }
-function readSetup(){config=setupDraft();}
-function resetBoard(){ const b=newBoard(); game.cases=b.cases; game.pool=b.pool; game.sig=b.sig; }
-$('addQ').addEventListener('click',()=>{ readSetup(); config.trivia.push({q:'',options:['','','',''],answer:0}); renderTriviaEditor(); const qs=document.querySelectorAll('#cfgTrivia .q'); qs[qs.length-1].focus(); });
-$('addSeg').addEventListener('click',()=>{ readSetup(); config.wheel.push({label:'+1 CASE',type:'picks',value:1,color:'#'+Math.floor(Math.random()*0xffffff).toString(16).padStart(6,'0')}); renderWheelEditor(); });
+function applySetup(next){
+  if(JSON.stringify(config.trivia)!==JSON.stringify(next.trivia)){ endTrivia(); game.usedTrivia=[]; }
+  config=next;
+}
+function resetBoard(){
+  const b=newBoard(); game.cases=b.cases; game.pool=b.pool; game.sig=b.sig;
+  game.reveal=null; syncCaseReveal();
+}
+$('addQ').addEventListener('click',()=>appendQuestionRow({q:'',options:[],answer:0}).focus());
+$('addSeg').addEventListener('click',()=>appendWheelRow({label:'+1 CASE',type:'picks',value:1,color:'#'+Math.floor(Math.random()*0xffffff).toString(16).padStart(6,'0')}));
 $('saveCfg').addEventListener('click',()=>{
-  readSetup();
+  applySetup(setupDraft());
   if(caseSignature()!==game.sig){ resetBoard(); toast('Saved! Briefcase contents changed, so the briefcases were reset.'); }
   else toast('Setup saved ✔');
-  game.usedTrivia=game.usedTrivia.filter(i=>i<config.trivia.length);
-  save(); renderScore(); renderSetup(); drawWheel(); sfx.click();
+  save(); renderScore(); renderSetup(true); drawWheel(); sfx.click();
 });
-$('reshuffle').addEventListener('click',()=>{ readSetup(); resetBoard(); addLog('Briefcases reset'); save(); renderScore(); renderSetup(); toast('Saved & briefcases reset 🔀'); });
+$('reshuffle').addEventListener('click',()=>{ applySetup(setupDraft()); resetBoard(); addLog('Briefcases reset'); save(); renderScore(); renderSetup(true); toast('Saved & briefcases reset 🔀'); });
 $('resetGame').addEventListener('click',()=>{
   if(!confirm('Reset the game? Cases, spins and opened briefcases will be cleared (your setup is kept).')) return;
-  readSetup(); game=freshGame(); addLog('Game reset'); save(); renderScore(); renderSetup(); chMode('chPick'); $('wheelResult').textContent=''; toast('Game reset!');
+  endTrivia(); game=freshGame(); syncCaseReveal(); addLog('Game reset'); save(); renderScore(); renderSetup(); $('wheelResult').textContent=''; toast('Game reset!');
 });
 document.querySelectorAll('[data-adj]').forEach(b=>b.addEventListener('click',()=>{
   const [k,v]=b.dataset.adj.split(':'); game[k]=Math.max(0,game[k]+(+v)); addLog('Host adjust: '+(v>0?'+':'')+v+' '+(k==='picks'?'case':'spin')+(Math.abs(v)===1?'':'s')); save(); renderScore(); renderSetup(); sfx.click();
@@ -1117,13 +1165,13 @@ $('importFile').addEventListener('change',e=>{
   rd.onload=()=>{ try{
       let d=JSON.parse(rd.result); if(d.config) d=d.config;
       if(!d || typeof d!=='object') throw new Error('bad');
-      config=normConfig(d); resetBoard(); game.usedTrivia=[]; addLog('Setup imported'); save(); renderScore(); renderSetup(); drawWheel(); toast('Setup imported ✔ (briefcases reset)');
+      applySetup(normConfig(d)); resetBoard(); game.usedTrivia=[]; addLog('Setup imported'); save(); renderScore(); renderSetup(true); drawWheel(); toast('Setup imported ✔ (briefcases reset)');
     }catch(err){ toast('Could not read that JSON file'); } };
   rd.readAsText(f); e.target.value='';
 });
 $('defaultsBtn').addEventListener('click',()=>{
   if(!confirm('Replace your setup with the sample setup?')) return;
-  config=clone(DEFAULT_CONFIG); resetBoard(); game.usedTrivia=[]; save(); renderScore(); renderSetup(); drawWheel(); toast('Sample setup restored');
+  applySetup(clone(DEFAULT_CONFIG)); resetBoard(); game.usedTrivia=[]; save(); renderScore(); renderSetup(true); drawWheel(); toast('Sample setup restored');
 });
 
 /* ---------- Local host and display ---------- */
@@ -1136,12 +1184,21 @@ function setRole(next, label){
   role=next;
   document.body.dataset.role=next;
   $('syncBtn').textContent=label;
-  renderScore();
+  if(game.liveTrivia){
+    if(canEdit()){ curQ=game.liveTrivia.index; judged=typeof game.liveTrivia.won==='boolean'; }
+    renderTrivia(game.liveTrivia);
+  }
+  syncCaseReveal(); renderScore();
   if(currentScreen()==='cases') renderCases();
 }
 function refreshDisplay(d){
-  const oldEvent=game?.ev?.id;
+  const oldEvent=game.ev?.id, oldTrivia=JSON.stringify(game.liveTrivia);
   applyStored(d);
+  if(JSON.stringify(game.liveTrivia)!==oldTrivia){
+    renderTrivia(game.liveTrivia);
+    if(game.liveTrivia) show('challenge');
+  }
+  syncCaseReveal();
   if(game.ev && game.ev.id!==oldEvent) playRemoteEvent(game.ev);
   renderScore();
   if(currentScreen()==='wheel') drawWheel();
